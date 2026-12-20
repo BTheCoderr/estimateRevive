@@ -2,6 +2,36 @@
 
 Backend-only standalone project. No UI, authentication, billing, outbound email, live credentials, or deployment.
 
+## Routine 1 V2 — free-source discovery (recommended for presales)
+
+V2 is backend-only and independent of Google Places/Gemini. It makes at most five bounded OpenStreetMap Overpass searches (one per target municipality), plus accepts optional private, operator-verified state registry records. It visits contractors' own websites and selects only published, same-domain business-role inboxes. It does not guess addresses, send messages, verify mailbox deliverability or automatically pull state registry rosters. A record with no qualifying site or contact is skipped.
+
+- Source: © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL 1.0. Keep source references and attribution; this is for a small internal prospecting workflow, not redistribution or resale. Review ODbL obligations before sharing any resulting OSM-derived database or outputs. [Overpass public service guidelines](https://dev.overpass-api.de/overpass-doc/en/preface/commons.html): small, paced requests; no aggressive retries; switch to self-hosted or other licensed data if scaling. Availability and coverage are not guaranteed.
+- Optional registry inputs: [RI CRLB](https://crb.ri.gov/), [MA Contractor Hub](https://www.mass.gov/info-details/ma-contractor-hub), [CT public-domain HIC dataset](https://data.ct.gov/Business/Home-Improvement-Contractor-Licenses-Includes-Acti/5r9m-qgni). Confirm active registration and business website independently, and verify each registry's relevant reuse terms before importing. The input is an operator assertion, not automatic license verification.
+- Target geography/trades unchanged. Rating and review count are **unknown (SQL NULL)**, not simulated or imported from Google. Active registration is only asserted for verified registry inputs; OSM entries must not be advertised as license-verified. Trade and company identity require evidence on the fetched site; only clear owner labels yield a name; free-estimate phrases are a signal, not a guarantee.
+- The existing email uniqueness, RLS, outreach queue and data are preserved. Source/ref dedup and domain skip reduce duplicates. Website fetches retain the existing robots, timeout, DNS, and response limits. 50 inserted / 100 website candidates max per run; zero results are possible, especially with sparse OSM tagging.
+
+### Activation checklist (not performed by development)
+
+1. Review and apply `scripts/harvester-v2-migration.sql` using the Supabase SQL editor or a privileged PostgreSQL connection. On a clean Supabase project apply the original schema first. The migration is transactional and preserves old Google records and their strict rating constraints. Keep leads private.
+2. Set the GitHub repository variable `PUBLIC_HARVEST_ENABLED` to `true` **only after approving live collection**; leave `GOOGLE_PLACES_LICENSE_CONFIRMED` unset/false. Both workflows explicitly avoid harvesting when both flags are true.
+3. For the first manual run use `PUBLIC_HARVEST_LIMIT=5` and `PUBLIC_HARVEST_SCRAPE_CAP=10` in repository variables. Existing DATABASE_URL secret is sufficient. The public workflow uses verified TLS and runs Monday at 11:00 UTC or manually. PRs run offline tests only. No data collection on feature branches.
+4. Inspect source URLs and contacts in Supabase before increasing the cap. A successful run is not proof of verified deliverability or a guaranteed number of prospects.
+5. Optional: set `CONTRACTOR_SEEDS_JSON` as a private **Actions secret**, never a committed file. Format (fictional placeholder, not a real lead):
+
+```json
+[{"name":"Fictional Roofing LLC","registrationId":"GC-placeholder","city":"Providence, RI","trade":"roofing contractor","website":"https://example.org","sourceUrl":"https://crb.ri.gov/","active":true}]
+```
+
+The private seed is optional and must contain actual verified business sites and source links to be useful. No public lead list or API keys belong in this repository.
+
+For authorized local use set NODE_EXTRA_CA_CERTS to the official Supabase root CA path, and supply secrets through a private environment:
+```bash
+node --env-file=.env --import tsx scripts/harvest-public-contractors.ts
+```
+
+The remainder of this document describes legacy V1, which stays disabled without the Google authorization gate.
+
 ## Important activation gate
 
 Google's [Places policies](https://developers.google.com/maps/documentation/places/web-service/policies) restrict exporting, indexing and storing Google Maps content, with an exception for place IDs. The requested durable storage of place names, ratings, reviews counts, phones and URLs for lead generation requires confirming your authorization with Google (or obtaining appropriate custom licensing). Do not set the confirmation flag simply because you have an API key. If permission is unavailable, use an independently licensed contractor directory or first-party data and revise the source adapter and schema accordingly.
