@@ -1,0 +1,46 @@
+name: Queue outreach and learn
+on:
+  schedule:
+    - cron: '0 14 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [queue, report]
+        default: queue
+permissions:
+  contents: read
+concurrency:
+  group: estimate-revive-outreach
+  cancel-in-progress: false
+jobs:
+  queue:
+    if: github.ref == 'refs/heads/main' && vars.OUTREACH_PIPELINE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm test
+      - name: Trust official Supabase CA
+        run: |
+          curl --fail --silent --show-error --location --retry 2 --proto '=https' --proto-redir '=https' 'https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt' --output "$RUNNER_TEMP/supabase-ca.crt"
+          openssl x509 -in "$RUNNER_TEMP/supabase-ca.crt" -noout
+          echo "NODE_EXTRA_CA_CERTS=$RUNNER_TEMP/supabase-ca.crt" >> "$GITHUB_ENV"
+      - name: Queue private drafts only
+        if: github.event_name == 'schedule' || inputs.mode == 'queue'
+        run: npx tsx scripts/outreach-pipeline.ts queue
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          OUTREACH_PIPELINE_ENABLED: 'true'
+          OUTREACH_DAILY_LIMIT: '5'
+      - name: Report aggregated results (no recipients or drafts in logs)
+        run: npx tsx scripts/outreach-pipeline.ts report
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          OUTREACH_PIPELINE_ENABLED: 'true'
