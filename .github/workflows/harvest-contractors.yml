@@ -23,6 +23,12 @@ jobs:
       - run: npm ci
       - run: npx tsc --noEmit
       - run: npm test
+      - name: Trust official Supabase database CA
+        if: vars.GOOGLE_PLACES_LICENSE_CONFIRMED == 'true'
+        run: |
+          curl --fail --silent --show-error --location --retry 2 --proto '=https' --proto-redir '=https' 'https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt' --output "$RUNNER_TEMP/supabase-ca.crt"
+          openssl x509 -in "$RUNNER_TEMP/supabase-ca.crt" -noout
+          echo "NODE_EXTRA_CA_CERTS=$RUNNER_TEMP/supabase-ca.crt" >> "$GITHUB_ENV"
       - name: Harvest contractors
         if: vars.GOOGLE_PLACES_LICENSE_CONFIRMED == 'true'
         run: npx tsx scripts/harvest-contractors.ts
