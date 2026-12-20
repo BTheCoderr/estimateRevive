@@ -2,9 +2,10 @@
   "name": "estimate-revive-routine-1",
   "version": "1.0.0",
   "scripts": {
-    "test": "node --import tsx --test scripts/harvest-contractors.test.ts",
+    "test": "node --import tsx --test scripts/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "harvest": "tsx scripts/harvest-contractors.ts"
+    "harvest": "tsx scripts/harvest-contractors.ts",
+    "harvest:public": "tsx scripts/harvest-public-contractors.ts"
   },
   "type": "module",
   "dependencies": {
