@@ -1,3 +1,8 @@
+import { execFile } from 'node:child_process';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -6,8 +11,8 @@ import { CITIES, TRADES, parseWebsite, safeEmail, scrapeSite } from './harvest-c
 
 type City = typeof CITIES[number];
 type Trade = typeof TRADES[number];
-type Source = 'openstreetmap' | 'registry_seed';
-export type Lead = { source: Source; ref: string; sourceUrl: string; name: string; city: City; trade: Trade; website: string };
+type Source = 'openstreetmap' | 'registry_seed' | 'overture';
+export type Lead = { source: Source; ref: string; sourceUrl: string; name: string; city: City; trade: Trade; website: string; confidence?: number };
 type Page = Awaited<ReturnType<typeof scrapeSite>>;
 type Contact = { email: string; cleanName: string; owner: string | null; freeEstimate: boolean };
 const OSM = 'https://overpass-api.de/api/interpreter';
@@ -79,6 +84,73 @@ export async function discover(city: City, fetcher: typeof fetch = fetch): Promi
   finally { await reader.cancel().catch(()=>{});reader.releaseLock(); }
   return parseOsm(JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown,city);
 }
+// Approximate search rectangles; exact locality + region below is required.
+export const BOUNDS: Record<City,string> = {
+  'Providence, RI':'-71.50,41.75,-71.35,41.90',
+  'Warwick, RI':'-71.56,41.63,-71.32,41.80',
+  'Cranston, RI':'-71.60,41.70,-71.35,41.83',
+  'Putnam, CT':'-72.06,41.84,-71.75,42.03',
+  'Worcester, MA':'-71.93,42.19,-71.70,42.37',
+};
+const OVERTURE_SOURCE='https://docs.overturemaps.org/guides/places/';
+const CATEGORY:Record<Trade,RegExp>={
+  'roofing contractor': /^(?:roofing|roofer|roofing_contractor|roofing_service|roofing_company|roofing_services)$/,
+  'tree service': /^(?:tree_service|tree_services|tree_removal|tree_care|arborist|tree_surgeon)$/,
+  'home remodeling contractor': /^(?:home_remodeling|home_improvement|remodeling_contractor|home_renovation|general_contractor|construction_company)$/,
+  'fencing contractor': /^(?:fence_contractor|fencing_contractor|fence_and_gate|fence_installation|fencing_service|fencing_company)$/,
+};
+export function parseOverture(payload: unknown, city: City): Lead[] {
+  if (!record(payload)||payload.type!=='FeatureCollection'||!Array.isArray(payload.features)) throw new SourceFailure('INVALID_GEOJSON');
+  const leads: Lead[]=[];
+  const [locality,region]=city.split(', ');
+  for(const feature of payload.features){
+    if(!record(feature)||!record(feature.properties))continue;
+    const p=feature.properties;
+    const id=field(feature.id)||field(p.id);
+    const name=record(p.names)?field(p.names.primary):'';
+    const countryMatch=Array.isArray(p.addresses)&&p.addresses.some((a:unknown)=>record(a)&&field(a.country).toUpperCase()==='US'&&field(a.locality).toLowerCase()===locality.toLowerCase()&&[region,'US-'+region].includes(field(a.region).toUpperCase()));
+    if(!/^[a-zA-Z0-9_-]{4,128}$/.test(id)||!name||name.length>250||!countryMatch||p.operating_status!=='open')continue;
+    if(typeof p.confidence!=='number'||!Number.isFinite(p.confidence)||p.confidence<0.6||p.confidence>1)continue;
+    const taxonomy=record(p.taxonomy)?p.taxonomy:{};
+    const categories=[field(p.basic_category),field(taxonomy.primary),...(Array.isArray(taxonomy.alternates)?taxonomy.alternates.map(field):[])];
+    // Exact service categories or a trade-specific company name. Site evidence is still mandatory.
+    const categoryTrade=TRADES.find(t=>categories.some(c=>CATEGORY[t].test(c)));
+    const trade=TRADES.find(t=>PATTERNS[t].test(name))??categoryTrade;
+    const website=Array.isArray(p.websites)?p.websites.map(field).filter(Boolean).map(normalizeSite).find((x):x is string=>x!==null):undefined;
+    if(!trade||!website)continue;
+    leads.push({source:'overture',ref:id,sourceUrl:OVERTURE_SOURCE,name,city,trade,website,confidence:p.confidence});
+  }
+  return leads;
+}
+class SourceFailure extends Error {
+  constructor(readonly code:string){super(code);}
+}
+const runFile=promisify(execFile);
+export async function downloadOverture(city:City):Promise<Lead[]>{
+  const dir=await mkdtemp(join(tmpdir(),'estimate-overture-'));
+  const path=join(dir,'places.geojson');
+  try{
+    try{
+      await runFile('overturemaps',['download','--bbox='+BOUNDS[city],'-f','geojson','--type=place','-o',path],{timeout:120_000,maxBuffer:1_000_000});
+    }catch(error:unknown){
+      const e=record(error)?error:{};
+      throw new SourceFailure(e.code==='ENOENT'?'CLI_MISSING':e.killed?'DOWNLOAD_TIMEOUT':e.code==='ERR_CHILD_PROCESS_STDIO_MAXBUFFER'?'CLI_OUTPUT_LIMIT':'DOWNLOAD_FAILED');
+    }
+    if((await stat(path)).size>64_000_000)throw new SourceFailure('DOWNLOAD_TOO_LARGE');
+    let parsed:unknown;
+    try{parsed=JSON.parse(await readFile(path,'utf8'));}catch{throw new SourceFailure('INVALID_GEOJSON');}
+    return parseOverture(parsed,city);
+  }finally{await rm(dir,{recursive:true,force:true});}
+}
+export function errorCode(error:unknown):string{
+  if(error instanceof SourceFailure)return error.code;
+  if(error instanceof Error && ['TimeoutError','AbortError'].includes(error.name))return 'TIMEOUT';
+  if(record(error)&&typeof error.code==='string'&&/^[A-Z0-9_]{2,30}$/.test(error.code))return error.code;
+  return 'UNKNOWN';
+}
+export function leadScore(lead:Lead,contact:Contact):number{
+  return 30+(contact.freeEstimate?30:0)+(contact.owner?20:0)+(lead.source==='registry_seed'?20:0);
+}
 const REGISTRY_HOSTS = ['crb.ri.gov','dbr.ri.gov','mass.gov','data.ct.gov','portal.ct.gov','elicense.ct.gov'];
 export function parseSeeds(raw: string | undefined): Lead[] {
   if (!raw?.trim()) return [];
@@ -121,20 +193,22 @@ export interface PublicDependencies {
   insert(lead: Lead, contact: Contact): Promise<boolean>;
   wait(ms: number): Promise<void>;
   log(s: string): void;
+  seedOnly?: boolean;
 }
 const key=(l:Lead)=>l.source+':'+l.ref;
 export async function runPublic(d: PublicDependencies, limit=50, maxScrapes=100, rotation=new Date().toISOString().slice(0,10)){
-  if(!Number.isInteger(limit)||limit<1||limit>50||!Number.isInteger(maxScrapes)||maxScrapes<1||maxScrapes>100) throw new Error('Invalid run caps');
+  if(!Number.isInteger(limit)||limit<1||limit>50||!Number.isInteger(maxScrapes)||maxScrapes<1||maxScrapes>100) throw new SourceFailure('INVALID_RUN_CAPS');
   const stats={searches:0,failedSearches:0,discovered:0,existing:0,scraped:0,noContact:0,inserted:0,conflicts:0,scrapeErrors:0};
   const found=new Map<string,Lead>();
-  for (const city of CITIES) {
+  if(!d.seedOnly)for (const city of CITIES) {
     stats.searches++;
-    try { for(const lead of await d.search(city))found.set(key(lead),lead); }
-    catch {stats.failedSearches++;}
+    try { const batch=await d.search(city);for(const lead of batch)found.set(key(lead),lead);d.log(JSON.stringify({phase:'discovery',city,candidates:batch.length})); }
+    catch(error) {stats.failedSearches++;d.log(JSON.stringify({phase:'discovery',city,error:errorCode(error)}));}
     finally {await d.wait(1500);}
   }
-  if(stats.failedSearches>stats.searches/2)throw new Error('Most public source searches failed; no writes attempted');
   for(const lead of d.seeds)found.set(key(lead),lead);
+  if(stats.failedSearches>0&&found.size===0)throw new SourceFailure('SOURCE_UNAVAILABLE_NO_CANDIDATES');
+  if(d.seedOnly&&found.size===0)throw new SourceFailure('NO_REGISTRY_SEEDS');
   stats.discovered=found.size;
   const existing=await d.existing([...found.values()]);
   const order=(l:Lead)=>createHash('sha256').update(rotation+':'+key(l)).digest('hex');
@@ -156,18 +230,19 @@ export async function runPublic(d: PublicDependencies, limit=50, maxScrapes=100,
   return stats;
 }
 async function main(){
-  if(process.env.PUBLIC_HARVEST_ENABLED!=='true') throw new Error('Public harvest disabled');
+  if(process.env.PUBLIC_HARVEST_ENABLED!=='true') throw new SourceFailure('HARVEST_DISABLED');
   const raw=process.env.DATABASE_URL;
-  if(!raw)throw new Error('Missing database URL');
+  if(!raw)throw new SourceFailure('DATABASE_URL_MISSING');
   const uri=new URL(raw);
-  if(!['postgresql:','postgres:'].includes(uri.protocol)||[...uri.searchParams.keys()].some(k=>k.toLowerCase().startsWith('ssl')))throw new Error('Invalid database TLS settings');
+  if(!['postgresql:','postgres:'].includes(uri.protocol)||[...uri.searchParams.keys()].some(k=>k.toLowerCase().startsWith('ssl')))throw new SourceFailure('DATABASE_TLS_SETTINGS');
   const seeds=parseSeeds(process.env.CONTRACTOR_SEEDS_JSON);
   const db=new Pool({connectionString:uri.href,ssl:{rejectUnauthorized:true},connectionTimeoutMillis:10000,statement_timeout:15000,max:2});
   const limit=Number(process.env.PUBLIC_HARVEST_LIMIT??'50'), scrapeCap=Number(process.env.PUBLIC_HARVEST_SCRAPE_CAP??'100');
   try {
-    await db.query('SELECT lead_source, source_ref, source_url, offers_free_estimates FROM public.contractor_leads LIMIT 0');
+    console.log(JSON.stringify({phase:'database_preflight'}));
+    await db.query('SELECT lead_source, source_ref, source_url, offers_free_estimates, lead_score, source_confidence FROM public.contractor_leads LIMIT 0');
     await runPublic({
-      search:discover,seeds,
+      search:downloadOverture,seeds,seedOnly:process.env.PUBLIC_HARVEST_SOURCE==='registry_only',
       existing:async leads=>{
         const refs=leads.map(key);const hosts=leads.map(l=>domain(new URL(l.website).hostname));
         const result=await db.query<{lead_source:string;source_ref:string|null;website:string}>(`SELECT lead_source,source_ref,website FROM public.contractor_leads
@@ -180,14 +255,21 @@ async function main(){
       scrape:scrapeSite,
       insert:async(l,c)=>{
         const r=await db.query(`INSERT INTO public.contractor_leads
-          (lead_source,source_ref,source_url,raw_company_name,clean_company_name,trade,city,owner_first_name,email,website,offers_free_estimates)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING RETURNING id`,
-          [l.source,l.ref,l.sourceUrl,l.name,c.cleanName,l.trade,l.city,c.owner,c.email,l.website,c.freeEstimate]);
+          (lead_source,source_ref,source_url,raw_company_name,clean_company_name,trade,city,owner_first_name,email,website,offers_free_estimates,lead_score,source_confidence)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING RETURNING id`,
+          [l.source,l.ref,l.sourceUrl,l.name,c.cleanName,l.trade,l.city,c.owner,c.email,l.website,c.freeEstimate,leadScore(l,c),l.confidence ?? null]);
         return r.rowCount===1;
       },wait:delay,log:console.log
     },limit,scrapeCap);
   }finally{await db.end();}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
-  main().catch(()=>{console.error('Public contractor harvester disabled or failed; inspect configuration, migration, and source availability.');process.exitCode=1;});
+  const discoveryOnly=process.argv.includes('--discover-only');
+  const run=discoveryOnly?(async()=>{
+    let total=0,failures=0;
+    for(const city of CITIES){try{const leads=await downloadOverture(city);total+=leads.length;console.log(JSON.stringify({city,candidates:leads.length}));}catch(error){failures++;console.error(JSON.stringify({city,error:errorCode(error)}));}}
+    console.log(JSON.stringify({phase:'coverage',candidates:total,failedCities:failures}));
+    if(!total||failures===CITIES.length)throw new SourceFailure('NO_DISCOVERY_CANDIDATES');
+  })():main();
+  run.catch((error:unknown)=>{console.error(JSON.stringify({phase:'harvester',error:errorCode(error)}));process.exitCode=1;});
 }

@@ -35,3 +35,18 @@ DO $$ BEGIN
  RAISE EXCEPTION 'Missing Google ratings allowed';
  EXCEPTION WHEN check_violation THEN NULL; END;
 END $$;
+\ir harvester-v3-migration.sql
+\ir harvester-v3-migration.sql
+INSERT INTO public.contractor_leads
+ (lead_source,source_ref,source_url,raw_company_name,clean_company_name,trade,city,email,website,lead_score,source_confidence)
+ VALUES ('overture','fixture-id','https://docs.overturemaps.org/guides/places/','Fourth','Fourth','roofing contractor','Providence, RI','office@fixture4.invalid','https://fixture4.invalid',60,0.85);
+DO $$ BEGIN
+ IF NOT EXISTS (SELECT 1 FROM public.contractor_leads WHERE lead_source='overture' AND lead_score=60 AND source_confidence=0.85 AND rating IS NULL AND review_count IS NULL)
+ THEN RAISE EXCEPTION 'Overture insertion failed'; END IF;
+ IF (SELECT COUNT(*) FROM public.contractor_leads)<>3 THEN RAISE EXCEPTION 'Existing rows were not preserved'; END IF;
+ BEGIN
+ INSERT INTO public.contractor_leads (lead_source,source_ref,source_url,raw_company_name,clean_company_name,trade,city,email,website,lead_score,source_confidence)
+ VALUES ('overture','invalid-id','https://docs.overturemaps.org/','Invalid','Invalid','roofing contractor','Providence, RI','x@fixture5.invalid','https://fixture5.invalid',101,0.9);
+ RAISE EXCEPTION 'Invalid score accepted';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+END $$;
