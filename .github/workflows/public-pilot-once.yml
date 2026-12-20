@@ -1,0 +1,39 @@
+name: One-time public contractor pilot
+on:
+  push:
+    branches:
+      - 'pilot/public-harvester-v2-20261220'
+    paths:
+      - '.github/workflows/public-pilot-once.yml'
+
+permissions:
+  contents: read
+concurrency:
+  group: estimate-revive-contractor-harvest
+  cancel-in-progress: false
+jobs:
+  pilot:
+    if: github.run_attempt == '1' && github.event.before == '78a11e78a5b5635e9943f58835f87d3ba2443266'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm test
+      - name: Trust official Supabase database CA
+        run: |
+          curl --fail --silent --show-error --location --retry 2 --proto '=https' --proto-redir '=https' 'https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt' --output "$RUNNER_TEMP/supabase-ca.crt"
+          openssl x509 -in "$RUNNER_TEMP/supabase-ca.crt" -noout
+          echo "NODE_EXTRA_CA_CERTS=$RUNNER_TEMP/supabase-ca.crt" >> "$GITHUB_ENV"
+      - name: One-time pilot (maximum five inserts, ten candidate sites)
+        run: npm run harvest:public
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          PUBLIC_HARVEST_ENABLED: 'true'
+          PUBLIC_HARVEST_LIMIT: '5'
+          PUBLIC_HARVEST_SCRAPE_CAP: '10'
