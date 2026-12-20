@@ -1,0 +1,55 @@
+name: Verify Routine 1 setup
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/verify-routine-1.yml'
+
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm test
+      - name: Check secret presence and database connectivity (read only)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GOOGLE_PLACES_API_KEY: ${{ secrets.GOOGLE_PLACES_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          node --input-type=module <<'JS'
+          import { Pool } from 'pg';
+          const required = ['DATABASE_URL','GOOGLE_PLACES_API_KEY','GEMINI_API_KEY'];
+          const missing = required.filter(name => !process.env[name]?.trim());
+          if (missing.length) {
+            console.error('Missing secrets:', missing.join(', '));
+            process.exit(1);
+          }
+          console.log('All three required secret values are present; API keys have not been tested.');
+          let pool;
+          try {
+            const uri = new URL(process.env.DATABASE_URL);
+            if (!['postgresql:', 'postgres:'].includes(uri.protocol)) throw new Error('invalid protocol');
+            if ([...uri.searchParams.keys()].some(k => k.toLowerCase().startsWith('ssl'))) throw new Error('SSL options must not override verified TLS; use plain pooler URL');
+            pool = new Pool({ connectionString: uri.href, ssl: { rejectUnauthorized: true }, connectionTimeoutMillis: 10000, statement_timeout: 10000, max: 1 });
+            const { rows } = await pool.query("SELECT to_regclass('public.contractor_leads') IS NOT NULL AS table_exists, (SELECT relrowsecurity FROM pg_class WHERE oid=to_regclass('public.contractor_leads')) AS rls_enabled");
+            if (!rows[0]?.table_exists || !rows[0]?.rls_enabled) throw new Error('missing table or RLS');
+            await pool.query('SELECT id FROM public.contractor_leads LIMIT 0');
+            console.log('Database connection, table access and RLS checks passed.');
+          } catch (error) {
+            const code = typeof error?.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(error.code) ? error.code : 'UNSPECIFIED';
+            console.error('Connection or schema check failed. Code:', code);
+            process.exitCode = 1;
+          } finally {
+            if (pool) await pool.end();
+          }
+          JS
