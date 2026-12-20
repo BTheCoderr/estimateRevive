@@ -270,7 +270,10 @@ async function main(): Promise<void> {
   if (process.env.GOOGLE_PLACES_LICENSE_CONFIRMED !== 'true') throw new Error('Live harvest disabled: confirm Google Places licensing and permitted storage first.');
   const required = ['DATABASE_URL','GOOGLE_PLACES_API_KEY','GEMINI_API_KEY'] as const;
   for (const key of required) if (!process.env[key]?.trim()) throw new Error('Missing required environment variable: ' + key);
-  const db = new Pool({connectionString:process.env.DATABASE_URL, connectionTimeoutMillis:10_000, statement_timeout:15_000, max:2});
+  const uri = new URL(process.env.DATABASE_URL!);
+  if (!['postgresql:', 'postgres:'].includes(uri.protocol)) throw new Error('Invalid database URL protocol');
+  if ([...uri.searchParams.keys()].some(k => k.toLowerCase().startsWith('ssl'))) throw new Error('SSL options must not override verified TLS; use the plain pooler URL');
+  const db = new Pool({connectionString:uri.href, ssl:{rejectUnauthorized:true}, connectionTimeoutMillis:10_000, statement_timeout:15_000, max:2});
   const ai = new GoogleGenAI({apiKey:process.env.GEMINI_API_KEY!, httpOptions:{timeout:30_000}});
   try {
     await db.query('SELECT id FROM contractor_leads LIMIT 0'); // migration prerequisite; fail before billed calls
