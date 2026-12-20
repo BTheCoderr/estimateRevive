@@ -1,0 +1,37 @@
+name: Harvest qualified contractor leads
+on:
+  schedule:
+    - cron: '0 11 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: estimate-revive-contractor-harvest
+  cancel-in-progress: false
+
+jobs:
+  harvest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm test
+      - name: Harvest contractors
+        if: vars.GOOGLE_PLACES_LICENSE_CONFIRMED == 'true'
+        run: npx tsx scripts/harvest-contractors.ts
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GOOGLE_PLACES_API_KEY: ${{ secrets.GOOGLE_PLACES_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
+          GOOGLE_PLACES_LICENSE_CONFIRMED: ${{ vars.GOOGLE_PLACES_LICENSE_CONFIRMED }}
+      - name: Explain disabled harvest
+        if: vars.GOOGLE_PLACES_LICENSE_CONFIRMED != 'true'
+        run: echo "::notice::Live harvest disabled pending authorization for Google Places use and storage."

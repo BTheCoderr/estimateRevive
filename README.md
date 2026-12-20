@@ -1,1 +1,52 @@
-# estimateRevive
+# EstimateRevive — Routine 1: contractor lead harvester
+
+Backend-only standalone project. No UI, authentication, billing, outbound email, live credentials, or deployment.
+
+## Important activation gate
+
+Google's [Places policies](https://developers.google.com/maps/documentation/places/web-service/policies) restrict exporting, indexing and storing Google Maps content, with an exception for place IDs. The requested durable storage of place names, ratings, reviews counts, phones and URLs for lead generation requires confirming your authorization with Google (or obtaining appropriate custom licensing). Do not set the confirmation flag simply because you have an API key. If permission is unavailable, use an independently licensed contractor directory or first-party data and revise the source adapter and schema accordingly.
+
+The live script refuses to start unless `GOOGLE_PLACES_LICENSE_CONFIRMED=true`; scheduled workflow runs skip the live harvest unless the same repository variable is explicitly set to true. It still installs dependencies, checks types and runs tests. No live API requests, website fetches, database migration, or queries were performed during development.
+
+## Setup (only when ready and authorized)
+
+Requirements: Node.js 22, PostgreSQL 13+ (gen_random_uuid), network access to the services, an authorized Google Places API (New) project and Gemini API access. Restrict API keys to required services; set project quotas and budget alerts before enabling any live run. Use TLS with certificate verification for the PostgreSQL connection and a least-privilege harvester database role with SELECT and INSERT rights only. Apply the SQL once using a database migration/owner role, after independently reviewing it:
+
+```bash
+npm ci
+npx tsc --noEmit
+npm test
+# Only against your intended database with approval:
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/harvester-schema.sql
+```
+
+The migration creates the table and indexes idempotently on a fresh database; if a table already exists with incompatible columns/constraints or duplicate emails, reconcile it separately rather than expecting CREATE IF NOT EXISTS to upgrade its schema.
+
+Add GitHub repository **Actions secrets**:
+- DATABASE_URL
+- GOOGLE_PLACES_API_KEY
+- GEMINI_API_KEY
+
+Add **repository variables** (Settings → Secrets and variables → Actions → Variables):
+- GOOGLE_PLACES_LICENSE_CONFIRMED: true **only** after confirming permitted use and storage
+- GEMINI_MODEL (optional; default gemini-2.5-flash, confirm model availability on your account)
+
+The workflow schedules every Monday at 11:00 UTC (6 AM Eastern standard time; 7 AM Eastern daylight time), plus manual workflow_dispatch. It keeps runs serialized and caps execution time at 120 minutes. GitHub Actions must be enabled and the workflow must exist on the default branch for cron; verify Actions notification preferences for failure alerts.
+
+For a local run after all approvals, copy .env.example to .env, fill in approved values, and use Node's env-file support. Do not commit .env, share its contents, or use shell sourcing of untrusted config.
+
+```bash
+node --env-file=.env --import tsx scripts/harvest-contractors.ts
+```
+
+## Behavior and safeguards
+- 5 cities × 4 trades = 20 first-page searches, each asking for up to 20 places. Exact field mask intentionally omits nextPageToken; not exhaustive, no pagination, at most 400 result slots per run. Rating ≥4.5 and ≤5, 20–150 inclusive reviews, nonempty valid website, and matching target city/state in formatted address. The text search does not guarantee trade classification; first qualifying search wins when a place appears under multiple trades.
+- More than 10 failed Places queries (11/20 or more) aborts before scraping and exits nonzero. Exactly 10 failures does not abort. One search request per combination; database faults fail the run.
+- One initial database lookup skips existing place IDs before any website scraping; map dedup also avoids collecting the same place twice within a run. Both unique database indexes and parameterized ON CONFLICT DO NOTHING protect against concurrent insert collisions. Email is normalized to lowercase. A unique email prevents duplicate rows, **not duplicate sends by future routines**; a later outreach routine must atomically claim records, implement suppression and avoid sending to opted-out inboxes.
+- Static HTML only: submitted homepage plus /contact and /about from domain origin. 8-second deadline per attempt including DNS and robots check, 750ms pacing between pages and redirects/candidates. Robots policy is honored conservatively: if robots.txt can't be fetched or redirects, skip rather than bypass. Only public IPv4 DNS targets with pinned connections, HTTPS validation, standard ports, bounded response size, and validated redirects. No browser automation, JS rendering, CAPTCHA bypass, or attempts to scrape gated content. Some sites will be skipped. Neither website contact completeness nor inbox deliverability is guaranteed.
+- Cheerio preserves mailto addresses and visible emails, strips scripts/styles, and caps model input. Gemini structured output returns only ownerFirstName, email, cleanCompanyName. Emails must match a published page candidate, pass format checks and not match obvious blocked provider/agency or automated domains. Owner name is optional, with conservative prompt and observed text check; it and trade attribution need manual review. Model does not verify the person's identity or ownership; do not assume accuracy.
+- Logs contain counts and query failures, not customer records, emails, API keys or raw DB errors. When all attempted new candidate extractions error, the script fails. Individual inaccessible pages are skipped rather than treated as a Places failure.
+- No automated contact in this routine. Confirm contact source terms, business purpose, vendor policy, applicable privacy/marketing laws, and consent/suppression rules before implementing Routine 2. Only use contacts publicly provided by the contractor for appropriate business purposes. Basic safety controls and offline mocks are not a production security certification.
+
+## Verification
+Strict compiler and 14 offline mock/unit tests cover qualification boundaries, requested query headers and exact city/trade matrix, invalid/agency email filtering, HTML extraction, Gemini evidence validation, private-host rejection, >50% failure limit, skip-existing behavior, conflicts, missing emails, DB error propagation, and static schema/cron checks. SQL constraints and external integration still need staging verification; no live data used.

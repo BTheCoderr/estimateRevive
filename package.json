@@ -1,0 +1,26 @@
+{
+  "name": "estimate-revive-routine-1",
+  "version": "1.0.0",
+  "scripts": {
+    "test": "node --import tsx --test scripts/harvest-contractors.test.ts",
+    "typecheck": "tsc --noEmit",
+    "harvest": "tsx scripts/harvest-contractors.ts"
+  },
+  "type": "module",
+  "dependencies": {
+    "@google/genai": "^3.12.0",
+    "cheerio": "^1.2.0",
+    "pg": "^8.23.1",
+    "robots-parser": "^3.1.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
+  },
+  "engines": {
+    "node": "22.x"
+  },
+  "private": true
+}
