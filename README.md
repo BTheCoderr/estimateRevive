@@ -2,7 +2,24 @@
 
 Backend-only standalone project. No UI, authentication, billing, outbound email, live credentials, or deployment.
 
-## Routine 1 V2 — free-source discovery (recommended for presales)
+## Routine 1 V3 — Overture discovery (recommended for presales)
+
+V3 replaces recurring Overpass calls with the official pinned `overturemaps==2.1.2` Python CLI; Node 22 and TypeScript still orchestrate the pipeline. Download five bounded regional rectangles via Overture's public GeoParquet catalog, then require exact U.S. locality/state, open status, confidence ≥0.60, target trade, and a valid business website. The dataset and exact category coverage are variable; no Google reviews or fabricated ratings. No keys or paid search APIs required by V3. See [Overture Places](https://docs.overturemaps.org/guides/places/) and [attribution and source licenses](https://docs.overturemaps.org/attribution/). Preserve the source ID and license attribution. No reselling or redistribution without reviewing applicable terms.
+
+All discovered candidate websites still have to pass the existing trade, company identity, and public same-domain role-inbox checks. Confidence is a dataset quality indicator, not a customer rating. A simple 100-point heuristic is: public role inbox 30, explicit free-estimate text 30, explicit owner label 20, operator-verified registry source 20. This is not a probability or measured purchasing intent. Old rows retain unknown scores until reviewed. No automatic email sending.
+
+Each city reports success counts or a safe error code; other successful cities and verified seeds can proceed even if one fails. If no candidates are available and any discovery failed, abort rather than report a misleading success. Set `PUBLIC_HARVEST_SOURCE=registry_only` with a valid private seed array to skip external map downloads entirely. State roster lookup is still operator-verified, not an automated license-check service.
+
+**V3 activation:** review and apply V2 then V3 migrations in order (V2 already applied on the existing project). V3 preserves all rows, existing private access and uniqueness; adds source confidence, lead score and the Overture source enum. Keep both live flags false until pilot approval. Install the CLI locally if running discovery:
+
+```bash
+python3 -m pip install overturemaps==2.1.2
+npx tsx scripts/harvest-public-contractors.ts --discover-only
+```
+
+The discovery-only mode prints counts by city and does not read the database, scrape websites or write leads. Actual database harvesting still needs the migration, a valid private database URL, verified TLS and the explicit enable flag. First pilot: limit five inserts, ten candidate websites. Data coverage is not guaranteed.
+
+## Routine 1 V2 — legacy OpenStreetMap adapter (superseded by V3)
 
 V2 is backend-only and independent of Google Places/Gemini. It makes at most five bounded OpenStreetMap Overpass searches (one per target municipality), plus accepts optional private, operator-verified state registry records. It visits contractors' own websites and selects only published, same-domain business-role inboxes. It does not guess addresses, send messages, verify mailbox deliverability or automatically pull state registry rosters. A record with no qualifying site or contact is skipped.
 

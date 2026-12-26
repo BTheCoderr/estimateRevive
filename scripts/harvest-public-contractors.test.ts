@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildQuery, parseOsm, parseSeeds, discover, extractContact, runPublic, type Lead, type PublicDependencies } from './harvest-public-contractors.js';
+import { buildQuery, parseOsm, parseSeeds, discover, extractContact, runPublic, parseOverture, leadScore, errorCode, type Lead, type PublicDependencies } from './harvest-public-contractors.js';
 import { CITIES } from './harvest-contractors.js';
 const lead:Lead={source:'openstreetmap',ref:'node/101',sourceUrl:'https://www.openstreetmap.org/node/101',name:'Alder Roofing LLC',city:'Providence, RI',trade:'roofing contractor',website:'https://alder-fixture.org/'};
 const page={text:'Alder Roofing offers roof replacement and free estimates. Owner: Alex Jones',emails:['info@alder-fixture.org','designer@agency.org','alex@alder-fixture.org']};
@@ -36,8 +36,15 @@ test('all five city lookups run and saved leads skip all scraping',async()=>{
   let calls=0;const s=await runPublic(deps({search:async city=>{calls++;return city===lead.city?[lead]:[];},existing:async()=>new Set(['openstreetmap:node/101']),scrape:async()=>{throw Error('must not scrape');}}));
   assert.equal(calls,5);assert.equal(s.scraped,0);assert.equal(s.existing,1);
 });
-test('majority failures stop before database lookup or scraping',async()=>{
-  await assert.rejects(runPublic(deps({search:async city=>{if(CITIES.indexOf(city)<3)throw Error('offline');return [lead];},existing:async()=>{throw Error('must not query');}})),/Most public source searches failed/);
+test('partial failures preserve successful candidates; total failure with no seeds stops before database lookup',async()=>{
+  const result=await runPublic(deps({search:async city=>{if(CITIES.indexOf(city)<3)throw Error('offline');return [lead];}}));
+  assert.equal(result.failedSearches,3);assert.equal(result.inserted,1);
+  await assert.rejects(runPublic(deps({search:async()=>{throw Error('offline');},existing:async()=>{throw Error('must not query');}})),/SOURCE_UNAVAILABLE_NO_CANDIDATES/);
+});
+test('registry-only mode avoids external discovery entirely',async()=>{
+  const result=await runPublic(deps({seedOnly:true,seeds:parseSeeds(JSON.stringify([seed])),search:async()=>{throw Error('must not call');}}));
+  assert.equal(result.searches,0);assert.equal(result.inserted,1);
+  await assert.rejects(runPublic(deps({seedOnly:true,seeds:[]})),/NO_REGISTRY_SEEDS/);
 });
 test('source seeds and OSM duplicates share a website dedup and seed takes precedence',async()=>{
   const seen:Lead[]=[];const s=await runPublic(deps({seeds:parseSeeds(JSON.stringify([seed])),insert:async(l)=>{seen.push(l);return true;}}));
@@ -54,4 +61,21 @@ test('write limits and scrape caps are enforced; DB faults propagate',async()=>{
 test('no emails returns no lead, conflict is counted without retry',async()=>{
   assert.equal((await runPublic(deps({scrape:async()=>({...page,emails:[]})}))).inserted,0);
   const s=await runPublic(deps({insert:async()=>false}));assert.equal(s.conflicts,1);assert.equal(s.inserted,0);
+});
+
+const overtureFeature={type:'Feature',id:'fixture-uuid-101',properties:{names:{primary:'Alder Roofing LLC'},taxonomy:{primary:'roofing_contractor'},basic_category:'roofing',addresses:[{locality:'Providence',region:'US-RI',country:'US'}],websites:['https://alder-fixture.org'],operating_status:'open',confidence:0.85}};
+test('Overture requires exact city/state, open status, confidence, trade and website',()=>{
+  const data=(p:object)=>({type:'FeatureCollection',features:[{...overtureFeature,properties:{...overtureFeature.properties,...p}}]});
+  const [row]=parseOverture(data({}),'Providence, RI');
+  assert.equal(row.source,'overture');assert.equal(row.confidence,0.85);assert.equal(row.trade,'roofing contractor');
+  for(const patch of [{operating_status:'permanently_closed'},{confidence:0.59},{confidence:null},{websites:['https://facebook.com/alder']},{addresses:[{country:'US',region:'US-MA',locality:'Providence'}]},{addresses:[{country:'US',region:'US-RI',locality:'Warwick'}]},{names:{primary:'Alder Cafe'},taxonomy:{primary:'cafe'},basic_category:'restaurant'}])assert.equal(parseOverture(data(patch),'Providence, RI').length,0);
+  assert.throws(()=>parseOverture({},'Providence, RI'),/INVALID_GEOJSON/);
+});
+test('lead score uses only contact evidence and registry source; diagnostic codes omit raw secrets',()=>{
+  const contact=extractContact(lead,page)!;
+  assert.equal(leadScore(lead,contact),80);
+  assert.equal(leadScore({...lead,source:'registry_seed'},contact),100);
+  assert.equal(leadScore(lead,{...contact,owner:null,freeEstimate:false}),30);
+  assert.equal(errorCode(new Error('postgresql://secret')), 'UNKNOWN');
+  assert.equal(errorCode(Object.assign(new Error('private'),{code:'ETIMEDOUT'})), 'ETIMEDOUT');
 });

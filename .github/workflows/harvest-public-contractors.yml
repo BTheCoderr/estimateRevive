@@ -39,12 +39,29 @@ jobs:
       - run: npm ci
       - run: npx tsc --noEmit
       - run: npm test
-      - name: Verify migration twice on disposable PostgreSQL
+      - name: Verify V2 and V3 migrations twice on disposable PostgreSQL
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           docker cp scripts "$PG_CONTAINER:/tmp/estimate-scripts"
           docker exec "$PG_CONTAINER" psql -U postgres -d estimate_test -v ON_ERROR_STOP=1 -f /tmp/estimate-scripts/harvester-v2-migration.test.sql
+  coverage:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'feat/overture-harvester-v3'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: python -m pip install overturemaps==2.1.2
+      - name: Report discovery counts only (no database or website scraping)
+        run: npx tsx scripts/harvest-public-contractors.ts --discover-only
   harvest:
     needs: test
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.PUBLIC_HARVEST_ENABLED == 'true' && vars.GOOGLE_PLACES_LICENSE_CONFIRMED != 'true'
@@ -57,6 +74,13 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
+      - uses: actions/setup-python@v5
+        if: vars.PUBLIC_HARVEST_SOURCE != 'registry_only'
+        with:
+          python-version: '3.12'
+      - name: Install pinned Overture CLI
+        if: vars.PUBLIC_HARVEST_SOURCE != 'registry_only'
+        run: python -m pip install overturemaps==2.1.2
       - name: Trust official Supabase database CA
         run: |
           curl --fail --silent --show-error --location --retry 2 --proto '=https' --proto-redir '=https' 'https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt' --output "$RUNNER_TEMP/supabase-ca.crt"
@@ -67,6 +91,7 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           PUBLIC_HARVEST_ENABLED: ${{ vars.PUBLIC_HARVEST_ENABLED }}
+          PUBLIC_HARVEST_SOURCE: ${{ vars.PUBLIC_HARVEST_SOURCE || 'overture' }}
           PUBLIC_HARVEST_LIMIT: ${{ vars.PUBLIC_HARVEST_LIMIT || '50' }}
           PUBLIC_HARVEST_SCRAPE_CAP: ${{ vars.PUBLIC_HARVEST_SCRAPE_CAP || '100' }}
           CONTRACTOR_SEEDS_JSON: ${{ secrets.CONTRACTOR_SEEDS_JSON }}
