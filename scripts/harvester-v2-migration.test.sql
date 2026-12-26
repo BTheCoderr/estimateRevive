@@ -50,3 +50,21 @@ DO $$ BEGIN
  RAISE EXCEPTION 'Invalid score accepted';
  EXCEPTION WHEN check_violation THEN NULL; END;
 END $$;
+\ir outreach-schema.sql
+\ir outreach-schema.sql
+INSERT INTO public.outreach_messages(lead_id,step,variant,subject,body)
+ SELECT id,0,'question','Fixture draft','Fixture private copy' FROM public.contractor_leads WHERE lead_source='overture';
+DO $$ BEGIN
+ IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid='public.outreach_messages'::regclass)
+ OR has_table_privilege('anon','public.outreach_messages','SELECT') OR has_table_privilege('authenticated','public.outreach_suppression','SELECT')
+ THEN RAISE EXCEPTION 'Outreach tables not private'; END IF;
+ BEGIN
+ INSERT INTO public.outreach_messages(lead_id,step,variant,subject,body)
+ SELECT id,0,'question','Duplicate','Duplicate' FROM public.contractor_leads WHERE lead_source='overture';
+ RAISE EXCEPTION 'Duplicate sequence step allowed';
+ EXCEPTION WHEN unique_violation THEN NULL; END;
+ BEGIN
+ UPDATE public.outreach_messages SET status='sent';
+ RAISE EXCEPTION 'Sent without provider ID allowed';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+END $$;
